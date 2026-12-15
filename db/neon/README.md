@@ -203,3 +203,12 @@ prove concurrent operations, configure trusted proxy handling and real delivery,
 implement operator MFA recovery/revocation, map canonical identity/history, and
 connect the current routes and domain permissions to the new backend. Full data,
 private evidence storage and payment-provider migration remain outstanding.
+
+### Source verification gate
+
+The next read-only source inventory could not run because the source database is
+unavailable. Actual source migrations, current permissions and record counts remain
+unverified; historical zero-record claims cannot justify starting a fresh financial
+history or omitting identity mapping. No source mutation was attempted. Changing
+source availability requires the owner's approval under the no-production-change
+instruction before the inventory can proceed.
