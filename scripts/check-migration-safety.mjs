@@ -3,7 +3,7 @@
 import fs from "node:fs";
 import path from "node:path";
 
-const DIR = "supabase/migrations";
+const DIRS = ["supabase/migrations", "db/neon/migrations"];
 const APPROVAL_MARKER = "SWIFTTIP-DESTRUCTIVE-REVIEW: APPROVED";
 const destructivePatterns = [
   { label: "DROP TABLE", regex: /\bdrop\s+table\b/i },
@@ -18,37 +18,32 @@ function stripComments(sql) {
     .replace(/--.*$/gm, " ");
 }
 
-if (!fs.existsSync(DIR)) {
-  console.error(`Migration safety check failed: ${DIR} does not exist.`);
-  process.exit(1);
-}
-
-const files = fs.readdirSync(DIR)
-  .filter((name) => /^\d{4}_[a-z0-9_]+\.sql$/i.test(name))
-  .sort();
-
-if (!files.length) {
-  console.error("Migration safety check failed: no numbered migration files were found.");
-  process.exit(1);
-}
-
-const seenNumbers = new Set();
 const failures = [];
-let previous = 0;
-
-for (const file of files) {
-  const number = Number(file.slice(0, 4));
-  if (seenNumbers.has(number)) failures.push(`${file}: duplicate migration number ${String(number).padStart(4, "0")}`);
-  seenNumbers.add(number);
-  if (number <= previous) failures.push(`${file}: migration numbers are not strictly increasing`);
-  previous = number;
-
-  const raw = fs.readFileSync(path.join(DIR, file), "utf8");
-  const sql = stripComments(raw);
-  const findings = destructivePatterns.filter(({ regex }) => regex.test(sql)).map(({ label }) => label);
-  if (findings.length && !raw.includes(APPROVAL_MARKER)) {
-    failures.push(`${file}: destructive SQL detected (${findings.join(", ")}); add an independently reviewed '${APPROVAL_MARKER}' marker only after backup/forward-recovery planning`);
+let migrationCount = 0;
+for (const dir of DIRS) {
+  if (!fs.existsSync(dir)) {
+    failures.push(`${dir}: migration directory is missing`);
+    continue;
   }
+  const files = fs.readdirSync(dir).filter((name) => /^\d{4}_[a-z0-9_]+\.sql$/i.test(name)).sort();
+  if (!files.length) failures.push(`${dir}: no numbered migrations found`);
+  const seenNumbers = new Set();
+  let previous = 0;
+  for (const file of files) {
+    const number = Number(file.slice(0, 4));
+    const location = path.join(dir, file);
+    if (seenNumbers.has(number)) failures.push(`${location}: duplicate migration number`);
+    seenNumbers.add(number);
+    if (number <= previous) failures.push(`${location}: migration numbers are not strictly increasing`);
+    previous = number;
+    const raw = fs.readFileSync(location, "utf8");
+    const sql = stripComments(raw);
+    const findings = destructivePatterns.filter(({ regex }) => regex.test(sql)).map(({ label }) => label);
+    if (findings.length && !raw.includes(APPROVAL_MARKER)) {
+      failures.push(`${location}: destructive SQL detected (${findings.join(", ")}); independently reviewed backup/forward-recovery planning is required before '${APPROVAL_MARKER}'`);
+    }
+  }
+  migrationCount += files.length;
 }
 
 if (failures.length) {
@@ -57,4 +52,4 @@ if (failures.length) {
   process.exit(1);
 }
 
-console.log(`SwiftTip migration safety check passed for ${files.length} migration(s).`);
+console.log(`SwiftTip migration safety check passed for ${migrationCount} migration(s) in ${DIRS.length} directories.`);
