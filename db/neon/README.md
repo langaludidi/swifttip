@@ -1,8 +1,9 @@
 # Neon migration preparation
 
-This directory prepares the existing SwiftTip backend for migration. It is not an
-executable replacement backend or authorization to cut over. Existing Supabase
-runtime code and legacy SQL are unchanged.
+This directory prepares the existing SwiftTip backend for migration. The auth
+candidate is executable in isolation, but is not a complete replacement backend
+or authorization to cut over. Existing Supabase runtime routes and legacy SQL
+remain unchanged. The application still uses its original authentication.
 
 ## Repeatable dependency inventory
 
@@ -102,8 +103,9 @@ The memory probe does not establish PostgreSQL concurrency, persistence, distrib
 rate limiting, secure hosted cookies or provider delivery. These remain acceptance
 requirements. Root dependency installation was also rejected by npm peer resolution
 because optional framework peers conflict with the existing Vite test dependency;
-no forced dependency install, root package change or runtime auth switch was retained.
-Resolve a reproducible compatible dependency set before integrating the candidate.
+no forced dependency install or runtime auth switch was made at that stage.
+The later implementation below resolves dependency installation and the session
+gate; it does not yet complete the runtime/backend cutover.
 
 Sources checked on the assessment date:
 
@@ -130,3 +132,74 @@ Sources checked on the assessment date:
 The safe first rollback remains the unchanged reference application/backend. After
 any future target writes, freeze and reconcile the delta before reverting; changing
 the URL alone is not a financial-data rollback.
+
+## Implemented auth candidate and verification
+
+`src/infrastructure/auth/candidate.ts` now exercises the actual pinned Better Auth
+1.7.14 handler with an application-enforced assurance policy:
+
+- A new session always starts without MFA proof. Enrolment alone does not grant it.
+- Only a successful TOTP verification can mark the surviving session, including
+  the session rotation during first enrolment. Browser-supplied proof/session IDs
+  are ignored. Proof is not included in public session output.
+- A second email-OTP login on an already-enrolled account still has no admin
+  assurance until that exact session verifies its own TOTP.
+- Membership is checked again on protected admin access. Account-level MFA
+  configuration, trusted-device cookies, backup codes and the plugin's email/SMS
+  second-factor method do not substitute for the required authenticator check.
+- Durable admission limits and HMAC code-digest consumption callbacks fail closed.
+  A digest cannot be reused across sessions during its 120-second retention window.
+  The database records proof changes without recording tokens or OTPs in audit.
+- Session limits remain seven days for workers, 24 hours for venues and eight
+  hours for administrators. Future, expired, mismatched and stale proof is rejected.
+
+`postgres.ts` binds guard parameters and refuses superuser, RLS-bypass, role/database
+creation and auth-schema/table-owner connections. Its pool pins the private schema
+and verified TLS. Restricted connection verification errors do not reveal the URL
+or original database error. The pool has not yet been exercised with a real auth
+login; its role checks and parameter handling are covered by unit tests.
+
+`migrations/0001_auth_candidate.sql` and `0002_session_assurance.sql` establish a new
+private `swifttip_auth` schema, two non-login/non-bypass roles and database-side
+session assurance, account-level throttling, replay consumption and proof audit.
+These candidate objects were applied only to the isolated Neon development branch.
+The existing `neon_auth` objects and all legacy/domain tables were left untouched.
+The SQL assurance function establishes session proof, not domain membership: the
+future domain bridge must additionally enforce worker activation and venue/admin
+membership inside authorized operations.
+
+`tests/001_session_assurance.sql` exercises real PostgreSQL roles, missing and valid
+proof, cross-session isolation, expiry/age limits, revocation, throttling, repeat
+consumption and private-table/audit privileges. The fixture and temporary role
+memberships roll back together. This suite passed on development, and a separate
+read confirmed zero test identities, sessions or audit rows and no surviving test
+role membership. A fresh-install rehearsal also created the committed candidate
+DDL under temporary names, executed this suite and rolled back schema and roles.
+No database credentials were retrieved, and no real messages were sent.
+
+Dependency validation found published advisories in the earlier lockfile. The
+candidate now pins Next.js 15.5.29, Zod 4.6.7 and Vitest 5.1.2. Patched PostCSS
+8.5.35 and Sharp 0.35.6 are scoped overrides for Next.js, avoiding an unrelated
+Next.js major upgrade. Compatible optional Solid/Svelte peers are constrained;
+no peer checks were bypassed with force or legacy-peer-deps. The test runner uses
+Vite's OXC JSX transform, and CI's Node 22 selection satisfies the new minimum
+Node 22.12 requirement. Monetary request validation has regression coverage for
+integer cents, unsafe/non-finite values, identity and idempotency keys.
+
+The full dependency audit, including development tooling, reported zero known
+vulnerabilities after compatible transitive fixes. `npm run security:check` repeats
+the registry audit. Production-server smoke checks confirmed the health endpoint
+keeps payments disabled, PNG optimisation still returns the expected 64px image
+with the patched Sharp dependency, and SVG optimisation is rejected. These checks
+used only a temporary synthetic fixture and a localhost server, both cleaned up.
+The final local CI run passed all 74 tests, TypeScript, the production build and
+the migration/architecture guards; a clean lockfile install also passed. The
+database contract suite is a separately executed Neon check, not part of the
+offline unit-test count.
+
+Remaining acceptance work before auth cutover: execute the HTTP handler against
+the restricted PostgreSQL login (the handler tests currently use a memory adapter),
+prove concurrent operations, configure trusted proxy handling and real delivery,
+implement operator MFA recovery/revocation, map canonical identity/history, and
+connect the current routes and domain permissions to the new backend. Full data,
+private evidence storage and payment-provider migration remain outstanding.
